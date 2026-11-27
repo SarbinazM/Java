@@ -1,0 +1,182 @@
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
+
+public class TaskSchedulerApp {
+
+    public enum Priority {
+        HIGH(1),
+        MEDIUM(2),
+        LOW(3);
+
+        private final int rank;
+
+        Priority(int rank) {
+            this.rank = rank;
+        }
+
+        public int getRank() {
+            return rank;
+        }
+    }
+
+    public enum TaskStatus {
+        PENDING,
+        RUNNING,
+        COMPLETED,
+        FAILED
+    }
+
+    public record TaskResult(
+            String taskId,
+            String title,
+            Priority priority,
+            TaskStatus status,
+            String output,
+            String error
+    ) {
+        public static TaskResult success(String taskId, String title, Priority priority, String output) {
+            return new TaskResult(taskId, title, priority, TaskStatus.COMPLETED, output, null);
+        }
+
+        public static TaskResult failure(String taskId, String title, Priority priority, String error) {
+            return new TaskResult(taskId, title, priority, TaskStatus.FAILED, null, error);
+        }
+    }
+
+    public static abstract class BaseTask implements Comparable<BaseTask> {
+        private final String id;
+        private final String title;
+        private final Priority priority;
+        private final long sequence;
+
+        protected BaseTask(String id, String title, Priority priority, long sequence) {
+            if (id == null || id.isBlank()) {
+                throw new IllegalArgumentException("Vazifa ID bo'sh bo'lmasligi kerak");
+            }
+            this.id = id;
+            this.title = Objects.requireNonNull(title, "Sarlavha bo'sh bo'lmasligi kerak");
+            this.priority = Objects.requireNonNull(priority, "Ustuvorlik ko'rsatilishi shart");
+            this.sequence = sequence;
+        }
+
+        public String getId() {
+            return id;
+        }
+
+        public String getTitle() {
+            return title;
+        }
+
+        public Priority getPriority() {
+            return priority;
+        }
+
+        @Override
+        public int compareTo(BaseTask other) {
+            int byPriority = Integer.compare(this.priority.getRank(), other.priority.getRank());
+            return (byPriority != 0) ? byPriority : Long.compare(this.sequence, other.sequence);
+        }
+
+        public final TaskResult execute() {
+            onStart();
+            try {
+                String resultText = runAction();
+                onSuccess(resultText);
+                return TaskResult.success(id, title, priority, resultText);
+            } catch (Exception ex) {
+                onFailure(ex);
+                String message = (ex.getMessage() != null && !ex.getMessage().isBlank())
+                        ? ex.getMessage()
+                        : "Noma'lum xato";
+                return TaskResult.failure(id, title, priority, message);
+            }
+        }
+
+        protected abstract String runAction() throws Exception;
+
+        protected void onStart() {
+            System.out.println("▶ Boshlandi: [" + priority + "] #" + id + " — " + title);
+        }
+
+        protected void onSuccess(String output) {
+            System.out.println("✔ Yakunlandi: #" + id + " -> " + output);
+        }
+
+        protected void onFailure(Exception ex) {
+            System.out.println("✖ Xato (#" + id + "): " + ex.getMessage());
+        }
+    }
+
+    public static class ActionTask extends BaseTask {
+        private final Supplier<String> action;
+
+        public ActionTask(String id, String title, Priority priority, long sequence, Supplier<String> action) {
+            super(id, title, priority, sequence);
+            this.action = Objects.requireNonNull(action, "Amal funksiyasi bo'sh bo'lmasligi kerak");
+        }
+
+        @Override
+        protected String runAction() {
+            return action.get();
+        }
+    }
+
+    public static class TaskScheduler {
+        private final PriorityQueue<BaseTask> queue = new PriorityQueue<>();
+        private final List<TaskResult> history = new ArrayList<>();
+        private final AtomicLong seqCounter = new AtomicLong(0L);
+
+        public void submit(String id, String title, Priority priority, Supplier<String> action) {
+            long seq = seqCounter.incrementAndGet();
+            queue.add(new ActionTask(id, title, priority, seq, action));
+        }
+
+        public List<TaskResult> runAll() {
+            while (!queue.isEmpty()) {
+                BaseTask task = queue.poll();
+                TaskResult result = task.execute();
+                history.add(result);
+            }
+            return Collections.unmodifiableList(history);
+        }
+
+        public void printSummary() {
+            System.out.println("\n=== Yakuniy hisobot ===");
+            for (TaskResult item : history) {
+                String detail = (item.status() == TaskStatus.COMPLETED)
+                        ? "natija=" + item.output()
+                        : "xato=" + item.error();
+                System.out.println(
+                        "[" + item.status() + "] #" + item.taskId()
+                                + " (" + item.priority() + ") " + item.title()
+                                + " | " + detail
+                );
+            }
+        }
+    }
+
+    public static void main(String[] args) {
+        TaskScheduler scheduler = new TaskScheduler();
+
+        scheduler.submit("j-1", "Haftalik hisobot yaratish", Priority.LOW,
+                () -> "report_nov_2026.pdf");
+
+        scheduler.submit("j-2", "To'lov sessiyasini tekshirish", Priority.HIGH,
+                () -> "PAYMENT_OK");
+
+        scheduler.submit("j-3", "Tashqi servis bilan sinxronlash", Priority.MEDIUM, () -> {
+            throw new IllegalStateException("Timeout: servis javob bermadi");
+        });
+
+        scheduler.submit("j-4", "Xavfsizlik kalitlarini yangilash", Priority.HIGH,
+                () -> "KEYS_ROTATED");
+
+        scheduler.runAll();
+        scheduler.printSummary();
+    }
+}
